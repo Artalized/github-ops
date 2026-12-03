@@ -1,0 +1,15 @@
+{
+  "name": "github-open-pull-request",
+  "input": "head_branch, base_branch, title, body, draft",
+  "output": {
+    "pr_number": {
+      "type": "number",
+      "description": "Number of the pull request opened for the head branch, or of the open pull request that already existed for it (the lowest-numbered one when several are open)."
+    },
+    "pr_url": {
+      "type": "string",
+      "description": "URL of that pull request."
+    }
+  },
+  "description": "Opens a GitHub pull request for a head branch that is already pushed to origin, through gh with the operator's existing authentication, or returns the open pull request that already exists for it without editing it. Refuses, before gh pr create can run, when the head is a mainline branch or equals the base, when the head has no remote counterpart or the remote counterpart lacks local commits, and when gh is missing or not authenticated. Pushes nothing and changes no local branch, working tree or git configuration."
+}

@@ -1,0 +1,134 @@
+# github-open-pull-request (REQ-PACK-023): open a pull request for a branch that
+# is already pushed, or return the one that is already open for it.
+#
+# Any pipeline calls it as a nested `pipeline` node:
+#
+#   open_pr:
+#     type: pipeline
+#     pipeline: github-ops:github-open-pull-request
+#     input:
+#       upstream_output: "${nodes.commit.output}"
+#     inputs:
+#       head_branch: "${pipeline.branch}"
+#       title: "chore: sync translations"
+#   ... and reads ${nodes.open_pr.pr_number} / ${nodes.open_pr.pr_url}.
+#
+# Structure (doc/pipeline-authoring.md): no step needs an LLM, so every node is
+# a `script` node -- the cheapest node type that does the work -- and the pack
+# ships no binding (nothing to bind, no ai_tool). Every refusal lives in
+# `check_preconditions`, which precedes the only node able to call
+# `gh pr create`; a refusal exits non-zero and fails the run before
+# `open_pull_request` executes, so a refused run cannot open a pull request.
+#
+# The pipeline pushes nothing and changes no local branch, working tree or git
+# configuration: pushing stays with git-ops:git-commit, and this pipeline only
+# checks that the push happened.
+
+pipeline:
+  id: github-open-pull-request
+  pack: artalized/github-ops
+  user_invocable: true
+  description: Open a pull request for a pushed branch, or return the one already open.
+  keywords:
+    - open pull request
+    - create pr
+    - github pr
+
+  # Trigger-time inputs. `head_branch` and `title` carry no default, so the
+  # engine refuses to start a run (and a caller's registration) without them.
+  inputs:
+    head_branch:
+      type: text
+      label: "Head branch (already pushed to origin)"
+      source: external
+    base_branch:
+      type: text
+      label: "Base branch (empty = the repository's default branch)"
+      source: external
+      default: ""
+    title:
+      type: text
+      label: "Pull request title"
+      source: external
+    body:
+      type: text
+      label: "Pull request body (may be empty)"
+      source: external
+      default: ""
+    draft:
+      type: boolean
+      label: "Open as a draft"
+      source: external
+      default: false
+
+  nodes:
+    begin:
+      uuid: 36fecbbc-18b2-45c3-abde-24feb7afcfa7
+      type: start
+      run_lane: main
+
+    check_preconditions:
+      uuid: 504e60d6-acd6-4f41-8092-55b10db1de47
+      type: script
+      label: "Check Preconditions"
+      # Every refusal, in order: gh missing, gh not authenticated, head is a
+      # mainline branch, head equals base, head has no remote counterpart, the
+      # remote counterpart lacks local commits. Resolves the base branch and the
+      # repository for the next node. Read-only against the remote.
+      script: github-ops:nodes/github-open-pull-request/scripts/check_preconditions.py
+      # gh reaches GitHub (auth status, repo view) and git reaches the remote
+      # (ls-remote, an objects-only fetch). The sandbox replaces HOME, so a
+      # host `gh auth login` is not visible inside it: GH_TOKEN is the
+      # credential gh authenticates with. Operator policy may narrow any of
+      # these; that surfaces as the not-authenticated or unreachable refusal.
+      capabilities:
+        network: true
+        credentials: [GH_TOKEN]
+        executables: [gh, git]
+      input:
+        upstream_output: "${nodes.begin.output}"
+        head_branch: "${pipeline.head_branch}"
+        base_branch: "${pipeline.base_branch}"
+      outputs:
+        head_branch:
+          type: string
+        base_branch:
+          type: string
+        repository:
+          type: string
+
+    open_pull_request:
+      uuid: 7d0339ff-59d7-4174-8516-b75cb6d60240
+      type: script
+      label: "Open or Return Pull Request"
+      # Returns the lowest-numbered open pull request for the head branch when
+      # one exists (editing nothing), otherwise runs `gh pr create`.
+      script: github-ops:nodes/github-open-pull-request/scripts/open_pull_request.py
+      # Every gh call passes `--repo <owner/name>`, so gh never consults the
+      # local git remote and this node needs no git executable.
+      capabilities:
+        network: true
+        credentials: [GH_TOKEN]
+        executables: [gh]
+      input:
+        head_branch: "${nodes.check_preconditions.head_branch}"
+        base_branch: "${nodes.check_preconditions.base_branch}"
+        repository: "${nodes.check_preconditions.repository}"
+        title: "${pipeline.title}"
+        body: "${pipeline.body}"
+        draft: "${pipeline.draft}"
+      outputs:
+        pr_number:
+          type: number
+        pr_url:
+          type: string
+
+  # Returned to a calling pipeline as ${nodes.<call>.pr_number} and
+  # ${nodes.<call>.pr_url}.
+  outputs:
+    pr_number:
+      type: number
+      value: "${nodes.open_pull_request.pr_number}"
+    pr_url:
+      type: string
+      value: "${nodes.open_pull_request.pr_url}"

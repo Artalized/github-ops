@@ -1,0 +1,15 @@
+{
+  "name": "github-open-pull-request",
+  "input": "head_branch, base_branch, title, body, draft",
+  "output": {
+    "pr_number": {
+      "type": "number",
+      "description": "Number of the pull request opened for the head branch, or of the open pull request that already existed for it (the lowest-numbered one when several are open)."
+    },
+    "pr_url": {
+      "type": "string",
+      "description": "URL of that pull request."
+    }
+  },
+  "description": "Script-only bundle: check_preconditions.py runs every refusal and resolves the base branch and repository, then open_pull_request.py returns an existing open pull request or runs gh pr create. No agent consumes this bundle; no step needs an LLM."
+}

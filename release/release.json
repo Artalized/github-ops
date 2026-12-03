@@ -1,0 +1,6 @@
+{
+  "pack": "github-ops",
+  "repository": "Artalized/github-ops",
+  "publisher": "artalized",
+  "description": "GitHub automation pipelines for Artalized: github-open-pull-request opens (or reuses) a pull request for the current branch through the GitHub CLI."
+}
