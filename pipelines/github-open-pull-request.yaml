@@ -81,10 +81,13 @@ pipeline:
       # host `gh auth login` is not visible inside it: GH_TOKEN is the
       # credential gh authenticates with. Operator policy may narrow any of
       # these; that surfaces as the not-authenticated or unreachable refusal.
+      # `fetch_origin` is the read-only grant for those two git calls: they reach
+      # the workspace origin through the git publish broker (REQ-SECURITY-012).
       capabilities:
         network: true
         credentials: [GH_TOKEN]
         executables: [gh, git]
+        fetch_origin: true
       input:
         upstream_output: "${nodes.begin.output}"
         head_branch: "${pipeline.head_branch}"
