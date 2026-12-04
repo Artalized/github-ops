@@ -36,7 +36,12 @@ _PIPELINE_ID = "github-open-pull-request"
 _SOURCE = PACK_ROOT / "pipelines" / f"{_PIPELINE_ID}.yaml"
 
 _EXPECTED_CAPABILITIES = {
-    "check_preconditions": {"network": True, "credentials": ["GH_TOKEN"], "executables": ["gh", "git"]},
+    "check_preconditions": {
+        "network": True,
+        "credentials": ["GH_TOKEN"],
+        "executables": ["gh", "git"],
+        "fetch_origin": True,
+    },
     "open_pull_request": {"network": True, "credentials": ["GH_TOKEN"], "executables": ["gh"]},
 }
 
@@ -153,6 +158,7 @@ class TestStructure:
         assert declared["network"] is expected["network"]
         assert sorted(declared["credentials"]) == sorted(expected["credentials"])
         assert sorted(declared["executables"]) == sorted(expected["executables"])
+        assert declared.get("fetch_origin") == expected.get("fetch_origin")
         assert set(declared) == set(expected)
 
     def test_no_other_node_declares_capabilities(self) -> None:
@@ -161,6 +167,26 @@ class TestStructure:
             if spec.get("capabilities") and name not in _EXPECTED_CAPABILITIES
         ]
         assert extra == []
+
+
+class TestOriginAccess:
+    """REQ-SECURITY-012: origin is reached only through the broker, so reads are declared."""
+
+    def test_the_precondition_check_declares_read_only_origin_access(self) -> None:
+        declared = _source_pipeline()["nodes"]["check_preconditions"]["capabilities"]
+        assert declared["fetch_origin"] is True
+
+    def test_the_node_that_calls_no_git_declares_no_origin_access(self) -> None:
+        declared = _source_pipeline()["nodes"]["open_pull_request"]["capabilities"]
+        assert "fetch_origin" not in declared
+        assert "git" not in declared["executables"]
+
+    def test_no_node_declares_publish_branch_because_the_pack_pushes_nothing(self) -> None:
+        publishing = [
+            name for name, spec in _source_pipeline()["nodes"].items()
+            if "publish_branch" in (spec.get("capabilities") or {})
+        ]
+        assert publishing == []
 
 
 class TestNestedCall:
