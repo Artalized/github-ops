@@ -1,0 +1,25 @@
+{
+  "name": "resolve-issue",
+  "input": {
+    "action": {
+      "type": "string",
+      "description": "One approved action as a JSON object: number, title and body, the text of its GitHub issue."
+    }
+  },
+  "output": {
+    "status": {
+      "type": "enum",
+      "values": ["done", "failed", "needs_you"],
+      "description": "done: every command ran and the check passed. failed: a command or the check failed. needs_you: only a person can finish it."
+    },
+    "summary": {
+      "type": "string",
+      "description": "What was run and what happened, in a few plain sentences, without secrets."
+    },
+    "check": {
+      "type": "string",
+      "description": "How the action's check was verified and what it showed; empty when it was not reached."
+    }
+  },
+  "description": "Carries out one approved action on this machine, exactly as its issue describes it, verifies the action's own check and returns the outcome. Changes nothing on GitHub: the pipeline reports and closes the issue."
+}

@@ -1,0 +1,9 @@
+# Mock wiring of resolve-issues: the agent step plays its scripted workflow, with no model and
+# no command run.
+
+binding:
+  pipeline: resolve-issues
+  profile: mock
+  ai_tool: artalized-mock-agent
+  resolve:
+    resolve-issue: mock:resolve-issue

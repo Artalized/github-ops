@@ -1,0 +1,6 @@
+{
+  "name": "resolve-issues",
+  "input": "label",
+  "output": {},
+  "description": "Script steps of resolve-issues: list_actions.py lists the labelled issues that may run, prepare_actions.py keeps the approved ones whose issue is unchanged, report_result.py comments the outcome and closes the issue of a finished action, summarize.py prints one line per action. The agent step has its own bundle, resolve-issue."
+}

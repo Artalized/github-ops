@@ -1,0 +1,8 @@
+# Production wiring of resolve-issues: the agent step runs its bundle on Claude Code.
+
+binding:
+  pipeline: resolve-issues
+  profile: default
+  ai_tool: claude
+  resolve:
+    resolve-issue: github-ops:resolve-issue

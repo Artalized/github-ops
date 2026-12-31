@@ -1,0 +1,176 @@
+# resolve-issues: work through the to-do list of actions that need this machine.
+#
+# The to-do list is the open issues of the workspace's own repository; the `label` input, empty by
+# default, narrows it to the issues carrying that label. Whoever needs something run on this machine, a cloud session for example,
+# files an issue. This pipeline lists them, asks which to run, hands each one to a Haiku agent and
+# checks off (closes) the issue once its action is done.
+#
+#   [list_actions] -> [approve] -> [prepare_actions] -> [actions: fan-out, one at a time]
+#                                                          [run_action: haiku] -> [report_result]
+#                                                       -> [sync] -> [summarize]
+#
+# Structure (doc/pipeline-authoring.md):
+# - Node type selection: reading and writing GitHub is deterministic, so it is `script`. Only
+#   carrying out an action described in prose, and judging its check, needs a model: `haiku`,
+#   the tier for mechanical work.
+# - The agent holds no GitHub credential. It cannot close an issue or widen the list; the scripts
+#   take the issue number from the approved list, never from the agent's answer.
+# - `approve` is the only way to an action. The agent receives the exact text shown there, and
+#   `prepare_actions` drops an action whose issue was closed or edited after it was listed.
+# - Fan-out boundaries: actions are unrelated, so each gets a fresh session. They share one
+#   checkout and one machine, so the branches run one at a time, and a failure does not stop the
+#   next one (`partial_success`).
+# - `report_result` sits inside the branch, so a result is on its issue before the next action
+#   starts and a run that dies half way loses nothing that was finished.
+#
+# An empty list ends the run after `list_actions`, without a question and without a model call.
+
+pipeline:
+  id: resolve-issues
+  pack: artalized/github-ops
+  user_invocable: true
+  description: Run the to-do actions filed as GitHub issues for this machine and close the ones that are done.
+  keywords:
+    - resolve issues
+    - open issues
+    - process the to-do list
+    - github to-do
+
+  inputs:
+    label:
+      type: text
+      label: "Only offer issues with this label (empty: all open issues)"
+      source: external
+      default: ""
+
+  nodes:
+    begin:
+      uuid: 45d0dc2e-91c5-4d8c-9c4a-6d53d1f9ee10
+      type: start
+      run_lane: main
+
+    list_actions:
+      uuid: 7c1b5c0e-2c0a-4a0f-8a83-0d6be0a7f2b1
+      type: script
+      label: "List Actions"
+      script: github-ops:nodes/resolve-issues/scripts/list_actions.py
+      # `git` because `gh repo view` reads the origin remote to name the repository. The sandbox
+      # replaces HOME, so gh authenticates with GH_TOKEN, not with the host's `gh auth login`.
+      capabilities:
+        network: true
+        credentials: [GH_TOKEN]
+        executables: [gh, git]
+      input:
+        upstream_output: "${nodes.begin.output}"
+        label: "${pipeline.label}"
+      outputs:
+        repository:
+          type: string
+        has_actions:
+          type: string
+        rows:
+          type: list
+        held_back:
+          type: list
+      produces:
+        in_band: true
+        decision_form:
+          rows: rows
+          label: title
+          context: action
+          choice:
+            key: decision
+            choices: [run, skip]
+
+    approve:
+      uuid: 0f8f2a57-6c0b-4b64-8b0e-3f3a0c9b7d42
+      type: review
+      label: "Choose the Actions to Run"
+      input:
+        subject:
+          from: "${nodes.list_actions.rows}"
+          when: "nodes.list_actions.has_actions == 'yes'"
+
+    prepare_actions:
+      uuid: b4a7c9d3-53e1-4c39-9b1c-2a8e6f0d5c73
+      type: script
+      label: "Prepare the Chosen Actions"
+      script: github-ops:nodes/resolve-issues/scripts/prepare_actions.py
+      capabilities:
+        network: true
+        credentials: [GH_TOKEN]
+        executables: [gh]
+      input:
+        # The only reference to another node: a second one would let this node run when the
+        # list is empty and `approve` was skipped.
+        approved: "${nodes.approve.output}"
+        label: "${pipeline.label}"
+      outputs:
+        repository:
+          type: string
+        actions:
+          type: list
+        not_run:
+          type: list
+
+    actions:
+      uuid: d2e5f7a1-8b64-4f0d-a7c2-91b3c5d7e9f4
+      type: fan-out
+      dynamic: true
+      concurrency: sequential
+      policy: partial_success
+      stub_arity: 2
+      outputs:
+        results: "${nodes.report_result.result}[]"
+      input:
+        upstream_output: "${nodes.prepare_actions.actions}"
+
+    run_action:
+      uuid: 3a9d1e6b-47f2-4d58-b0c6-e8f1a2b3c4d5
+      type: agent
+      label: "Run the Action"
+      contract: resolve-issue
+      model: haiku
+      tools: [Bash, Read]
+      interpolate_inputs: true
+      output_delivery: final_message
+      input:
+        # Inside a branch the fan-out's output is that branch's own item.
+        action: "${nodes.actions.output}"
+
+    report_result:
+      uuid: 91c3e5a7-0d2f-4b6a-8c4e-f6a8b0c2d4e6
+      type: script
+      label: "Report and Check Off"
+      script: github-ops:nodes/resolve-issues/scripts/report_result.py
+      capabilities:
+        network: true
+        credentials: [GH_TOKEN]
+        executables: [gh]
+      input:
+        action: "${item.value}"
+        repository: "${nodes.prepare_actions.repository}"
+        status: "${nodes.run_action.status}"
+        summary: "${nodes.run_action.summary}"
+        check: "${nodes.run_action.check}"
+      outputs:
+        result:
+          type: string
+
+    sync:
+      uuid: 5e7a9c1d-3f4b-4e8d-9a0b-c2d4e6f8a1b3
+      type: merge
+      input:
+        upstream_output: "${nodes.report_result.result}"
+
+    summarize:
+      uuid: c8d0e2f4-a6b8-4c1d-8e3f-5a7b9c1d3e5f
+      type: script
+      label: "Summarize"
+      result: true
+      script: github-ops:nodes/resolve-issues/scripts/summarize.py
+      input:
+        upstream_output: "${nodes.sync.output}"
+        actions: "${nodes.prepare_actions.actions}"
+        results: "${nodes.actions.results}"
+        not_run: "${nodes.prepare_actions.not_run}"

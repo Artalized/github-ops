@@ -1,0 +1,12 @@
+name: resolve-issue
+description: >
+  Scripted answer of the resolve-issues agent step, which returns its outputs in its final
+  message. It runs no command and always reports the action as done.
+stdout_delay_ms: 0
+stdout:
+  - "```json"
+  - '{"status": "done", "summary": "Mock run, no command was executed.", "check": "Mock check passed."}'
+  - "```"
+branches:
+  - default: true
+    steps: []
