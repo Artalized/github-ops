@@ -1,5 +1,7 @@
 # github-ops
 
+[![Test status](https://github.com/Artalized/github-ops/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/Artalized/github-ops/actions/workflows/ci.yml?query=branch%3Amain)
+
 GitHub automation pipelines for [Artalized](https://github.com/Artalized/artalized). This pack is developed and released on its own schedule, independently of the
 platform, and installs into a workspace as a signed pack artifact.
 
