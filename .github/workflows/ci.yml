@@ -1,0 +1,69 @@
+name: CI
+
+# The tests of this pack, on every pull request and on every push to main, on GitHub's free
+# standard runners. The engine tests need a source checkout of Artalized and would skip without
+# it, so the release in ARTALIZED_VERSION is checked out next to the pack.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  ARTALIZED_VERSION: v0.1.0
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out Artalized
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Artalized/artalized
+          ref: ${{ env.ARTALIZED_VERSION }}
+          path: .artalized-checkout
+          persist-credentials: false
+
+      - name: Install bubblewrap, the sandbox that pipeline steps run in
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          # Ubuntu 24.04 blocks the user namespaces that bubblewrap needs.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Install the test tools and the Artalized engine
+        run: |
+          uv venv --python 3.12
+          uv pip install pytest pytest-xdist pyyaml \
+            -e .artalized-checkout/pipeline -e .artalized-checkout/server -e .artalized-checkout/mock
+
+      - name: Run the tests
+        env:
+          ARTALIZED_CHECKOUT: ${{ github.workspace }}/.artalized-checkout
+        run: |
+          source .venv/bin/activate
+          pytest -n auto -rs
+
+  dco:
+    name: DCO
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: Artalized/ci-workflows/.github/workflows/dco.yml@2bcec44f5bdb6701e0e9efe1c4d29fdbb9cdc918 # v1
