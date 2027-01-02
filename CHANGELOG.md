@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2027-01-02
 
 - `resolve-issues` takes the numbers of the issues to run in the new `issues` input, so a run
   started from the command line can run some of the offered issues and skip the others
