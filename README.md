@@ -110,6 +110,10 @@ uv run pytest
   stand-in `gh`. They also need `<artalized checkout>/server` and `<artalized checkout>/mock`, and
   skip without them.
 
+GitHub runs all of them once per Artalized release: against the oldest Artalized release that
+`supported_artalized_version` in `manifest.json` allows, and against the newest published release
+inside that range. `.github/scripts/supported_artalized_versions.py` prints them.
+
 ## Releasing
 
 Bump `version` in `manifest.json`, put the new version in the address under
@@ -128,7 +132,8 @@ artalized-catalog entry. `release/release.py --dry-run` builds and signs without
 `ARTALIZED_CATALOG_URL` or `--catalog-url`, the catalog step is skipped.
 
 A release is made with `release/release.py` on the maintainer's machine. GitHub Actions runs the
-tests on every pull request and on every push to `main`; it makes no release.
+tests on every pull request, on every push to `main` and once a week on `main`; it makes no
+release.
 
 ## Changes and security
 

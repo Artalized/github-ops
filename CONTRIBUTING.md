@@ -22,4 +22,5 @@ submit it under the [Apache License 2.0](LICENSE). Every commit needs it; to add
 `git rebase --signoff origin/main`.
 
 The tests that run the pipelines need a checkout of Artalized and skip without it; see
-[Tests](README.md#tests). GitHub runs all of them on every pull request.
+[Tests](README.md#tests). GitHub runs all of them on every pull request, against the oldest and the
+newest Artalized release the pack supports.
