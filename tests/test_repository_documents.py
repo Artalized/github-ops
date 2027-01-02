@@ -74,6 +74,20 @@ def test_releasing_says_what_the_release_notes_carry_and_when_nothing_is_publish
     assert "while it still lists changes under `## Unreleased`" in releasing
 
 
+def test_releasing_says_what_the_version_list_is_and_where_the_newest_one_is():
+    releasing = " ".join(_section(README, "Releasing").split())
+    list_name = f"{PACK_NAME}.versions.json"
+    assert f"`{list_name}`" in releasing
+    assert f"https://github.com/{REPOSITORY}/releases/latest/download/{list_name}" in releasing
+    assert "--version-list-only" in releasing
+    assert "or when replacing the list failed" in releasing
+    assert "`MAJOR[.MINOR[.PATCH]]` without a suffix" in releasing
+    assert "is not listed" in releasing
+    assert "or while an earlier release cannot be read" in releasing
+    assert "versions.json" not in _section(README, "Install")
+    assert "artalized.com/catalog" not in README
+
+
 def test_every_pattern_of_test_files_in_the_readme_matches_a_file():
     patterns = re.findall(r"`(tests/[^`]*\*[^`]*)`", README)
     assert all(list(PACK_ROOT.glob(pattern)) for pattern in patterns), patterns

@@ -6,6 +6,8 @@
   started from the command line can run some of the offered issues and skip the others
 - The notes of a release list what the release changed and give the install steps of the
   README, with `artalized pack add`. They used to give steps that the README no longer has
+- A release attaches `github-ops.versions.json`, the list of every released version with the
+  Artalized range it supports and its signed declaration
 
 ## 0.1.0 - 2027-01-01
 

@@ -142,18 +142,31 @@ Bump `version` in `manifest.json`, put the new version in the address under
 ARTALIZED_CATALOG_URL=<catalog> ARTALIZED_CATALOG_TOKEN_FILE=<token file> release/release.py
 ```
 
-The script builds the artifact, signs its declaration with `artalized-engine sign-pack` (the
-private key is read from `ARTALIZED_PUBLISHER_KEY`, default
-`~/.artalized-secrets/artalized-publisher.key`, and never lives in a repository), creates the
-`v<version>` GitHub Release with both files attached, and republishes the pack's
-artalized-catalog entry. `release/release.py --dry-run` builds and signs without publishing;
+The script builds the artifact, signs its declaration with `artalized-engine sign-pack` (the private
+key is read from `ARTALIZED_PUBLISHER_KEY`, default `~/.artalized-secrets/artalized-publisher.key`,
+and never lives in a repository), creates the `v<version>` GitHub Release with the artifact, the
+declaration and the version list attached, and republishes the pack's artalized-catalog entry.
+`release/release.py --dry-run` builds and signs without publishing;
 `release/release.py --catalog-only` resubmits an existing release to a catalog. Without
 `ARTALIZED_CATALOG_URL` or `--catalog-url`, the catalog step is skipped.
 
-The release notes carry the version's section of the changelog, the [Install](#install) section
-as it is written here, and the signed declaration. The script publishes nothing while the
-changelog has no section `## <version> - <date>`, while it still lists changes under
-`## Unreleased`, or while the address under Install is not the one of this version.
+The release notes carry the version's section of the changelog, the [Install](#install) section as
+it is written here, and the signed declaration. The script publishes nothing while the changelog has
+no section `## <version> - <date>`, while it still lists changes under `## Unreleased`, while the
+address under Install is not the one of this version, or while an earlier release cannot be read.
+
+Every release made this way also attaches `github-ops.versions.json`, the version list: each
+released version with the Artalized range it supports and its signed declaration, the newest first.
+The script builds the list from the published releases of this repository, without drafts and
+prereleases, and marks the release with the highest version as the latest one, so
+`https://github.com/Artalized/github-ops/releases/latest/download/github-ops.versions.json` answers
+with the newest list. After a release of a lower version, the script replaces the list on the
+release with the highest version and marks that one as the latest again; the address can be missing
+for that moment. `release/release.py --version-list-only` builds the list again and puts it on the
+release with the highest version and marks that one as the latest, for example after a release was
+deleted or when replacing the list failed. The version in `manifest.json` must be
+`MAJOR[.MINOR[.PATCH]]` without a suffix, and a release with a tag that is not `v` followed by such
+a version is not listed.
 
 A release is made with `release/release.py` on the maintainer's machine. GitHub Actions runs the
 tests on every pull request, on every push to `main` and once a week on `main`; it makes no
