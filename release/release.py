@@ -25,12 +25,18 @@ declares -- the manifest is the only place a version is written. The script:
 3. signs the declaration with `artalized-engine sign-pack` under the publisher key, over the
    release's HTTPS download URL and that digest, and writes the ready-to-copy declaration
    block to `dist/<pack>-<version>.declaration.json`;
-4. creates the tag's GitHub Release with `gh release create`, attaching both files and
-   carrying the declaration block in the release notes;
+4. creates the tag's GitHub Release with `gh release create`, attaching both files. The
+   release notes carry the version's section of `CHANGELOG.md`, the `## Install` section of
+   `README.md` as it is written there, and the declaration block. The script refuses to
+   publish while `CHANGELOG.md` has no dated section for the version, while it still lists
+   changes under `## Unreleased`, while the install steps of `README.md` do not add this
+   version's declaration, or while one of the two files has a code fence that is never
+   closed;
 5. submits (or republishes) the pack's artalized-catalog entry, when a catalog URL is
    configured.
 
-GitHub Actions is not used: a tag-triggered workflow can call this same script once it is.
+GitHub Actions runs the tests (`.github/workflows/ci.yml`) and makes no release: a release
+is made by running this script on the maintainer's machine.
 
 Configuration comes from `release/release.json` (pack name, repository, publisher id,
 catalog description), overridable from the environment:
@@ -53,6 +59,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -65,6 +72,8 @@ from pathlib import Path
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = REPOSITORY_ROOT / "release" / "release.json"
 DIST_DIR = REPOSITORY_ROOT / "dist"
+README_PATH = REPOSITORY_ROOT / "README.md"
+CHANGELOG_PATH = REPOSITORY_ROOT / "CHANGELOG.md"
 
 #: The pack content an artifact carries. Everything else in this repository -- tests,
 #: release tooling, editor and CI files -- stays out of the archive.
@@ -199,16 +208,112 @@ def sign_declaration(
     return json.loads(result.stdout)
 
 
-def release_notes(pack_name: str, version: str, declaration: dict) -> str:
-    """Return the release notes, carrying the ready-to-copy declaration block."""
+def scan_markdown(lines: list[str]) -> tuple[list[int], int | None]:
+    """Return the numbers of the `## ` lines outside code fences and of a fence left open.
+
+    The second value is the number of the line that opened a fence which is never closed,
+    or None. Both count from 0.
+    """
+    headings = []
+    open_fence, opened_at = "", None
+    for number, line in enumerate(lines):
+        if open_fence:
+            # Only a bare fence of the same character, at least as long, closes the block.
+            closer = re.match(r"[ \t]*(`{3,}|~{3,})[ \t]*$", line)
+            if closer and closer[1].startswith(open_fence):
+                open_fence, opened_at = "", None
+            continue
+        # A fence may open on the line of a list item.
+        opener = re.match(r"[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*(`{3,}(?=[^`]*$)|~{3,})", line)
+        if opener:
+            open_fence, opened_at = opener[1], number
+        elif line.startswith("## "):
+            headings.append(number)
+    return headings, opened_at
+
+
+def require_closed_fences(document: str, file_name: str) -> None:
+    """Refuse a document whose open code fence would take the following text with it."""
+    _, opened_at = scan_markdown(document.split("\n"))
+    if opened_at is not None:
+        raise ReleaseError(
+            f"{file_name} has a code fence that is never closed, opened on line "
+            f"{opened_at + 1}: close it and commit"
+        )
+
+
+def document_section(document: str, heading: str) -> str:
+    """Return the text under the `## ` heading that matches *heading*, a regular expression.
+
+    The text ends before the next `## ` heading and is stripped of the blank lines around
+    it. It is empty when the document has no such heading. A `## ` line inside a code fence
+    is no heading.
+    """
+    lines = document.split("\n")
+    headings, _ = scan_markdown(lines)
+    for start, end in zip(headings, [*headings[1:], len(lines)]):
+        if re.fullmatch(rf"## {heading}[ \t]*", lines[start]):
+            return "\n".join(lines[start + 1 : end]).strip()
+    return ""
+
+
+def install_steps(readme: str, declaration_address: str) -> str:
+    """Return the `## Install` section of the README, refusing one for another version."""
+    require_closed_fences(readme, "README.md")
+    steps = document_section(readme, "Install")
+    if not steps:
+        raise ReleaseError("README.md has no section '## Install' to copy into the release notes")
+    if f"artalized pack add {declaration_address}\n" not in f"{steps}\n":
+        raise ReleaseError(
+            "the install steps in README.md do not add this release: put "
+            f"'artalized pack add {declaration_address}' under '## Install' and commit"
+        )
+    return steps
+
+
+def released_changes(changelog: str, version: str) -> str:
+    """Return the changelog section of *version*, refusing changes that are still unreleased."""
+    require_closed_fences(changelog, "CHANGELOG.md")
+    changes = document_section(changelog, rf"{re.escape(version)} - \d{{4}}-\d{{2}}-\d{{2}}")
+    if not changes:
+        raise ReleaseError(
+            f"CHANGELOG.md has no changes under a heading '## {version} - <YYYY-MM-DD>': "
+            "move the entries under '## Unreleased' into that section and commit"
+        )
+    if document_section(changelog, r"(?i:unreleased|\[unreleased\])"):
+        raise ReleaseError(
+            "CHANGELOG.md still lists changes under '## Unreleased': move them into the "
+            f"section of {version} and commit"
+        )
+    return changes
+
+
+def release_notes(
+    pack_name: str, version: str, declaration: dict, changes: str, install: str
+) -> str:
+    """Return the release notes: the changes, the install steps and the declaration block."""
     block = json.dumps(declaration, indent=2)
     return (
         f"{pack_name} {version}, signed by the Artalized publisher key.\n\n"
-        "Add this block to the `packs` list of your workspace's `.artalized/dependencies.json`, "
-        "trust the `artalized` publisher in `.artalized/trusted-publishers.json`, and run "
-        "`artalized-engine install-packs <workspace>`:\n\n"
+        f"## Changes\n\n{changes}\n\n"
+        f"## Install\n\n{install}\n\n"
+        "## Declaration\n\n"
+        "The signed declaration of this release, which `artalized pack add` reads. It is "
+        f"attached as `{pack_name}-{version}.declaration.json`:\n\n"
         f"```json\n{block}\n```\n"
     )
+
+
+def committed_release_texts(config: dict, manifest: dict) -> tuple[str, str]:
+    """Return the changes and install steps of this release from CHANGELOG.md and README.md."""
+    pack_name = manifest["name"]
+    version = manifest["version"]
+    declaration_address = release_origin(
+        config["repository"], version, f"{pack_name}-{version}.declaration.json"
+    )
+    changes = released_changes(CHANGELOG_PATH.read_text(encoding="utf-8"), version)
+    install = install_steps(README_PATH.read_text(encoding="utf-8"), declaration_address)
+    return changes, install
 
 
 def _run(command: list[str]) -> str:
@@ -364,6 +469,9 @@ def main(argv: list[str] | None = None) -> int:
                 config["repository"], version, f"{manifest['name']}-{version}.declaration.json"
             )
         else:
+            # Refuse before anything is built. A dry run publishes no notes and is not refused.
+            if not args.dry_run:
+                changes, install = committed_release_texts(config, manifest)
             archive, declaration_path, declaration = build_and_sign(config, manifest, key_path)
             print(f"Built {archive} (sha256 {sha256_of(archive)})")
             print(f"Signed declaration {declaration_path}")
@@ -371,7 +479,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(declaration, indent=2))
                 return 0
             head = require_published_head()
-            notes = release_notes(manifest["name"], version, declaration)
+            notes = release_notes(manifest["name"], version, declaration, changes, install)
             publish_github_release(
                 config["repository"], version, head, notes, [archive, declaration_path]
             )

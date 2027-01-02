@@ -1,6 +1,6 @@
 # The test project of the github-ops pack. The pack itself is not a Python package: it is released
-# as a signed .tar.gz artifact (release/release.py) and installed per workspace through
-# artalized-engine install-packs.
+# as a signed .tar.gz artifact (release/release.py) and installed per workspace with
+# artalized pack add.
 [project]
 name = "github-ops-pack-tests"
 version = "0.0.0"

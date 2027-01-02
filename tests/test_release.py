@@ -21,6 +21,7 @@ skips when artalized is not installed.
 
 import importlib.util
 import json
+import re
 import shutil
 import subprocess
 import tarfile
@@ -44,6 +45,13 @@ def _load_release() -> ModuleType:
 release = _load_release()
 MANIFEST = json.loads((PACK_ROOT / "manifest.json").read_text(encoding="utf-8"))
 CONFIG = json.loads((PACK_ROOT / "release" / "release.json").read_text(encoding="utf-8"))
+README = (PACK_ROOT / "README.md").read_text(encoding="utf-8")
+CHANGELOG = (PACK_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+DECLARATION = {"name": CONFIG["pack"], "origin": "https://example.com/x.tar.gz"}
+DECLARATION_ADDRESS = (
+    f"https://github.com/{CONFIG['repository']}/releases/download/v{MANIFEST['version']}/"
+    f"{MANIFEST['name']}-{MANIFEST['version']}.declaration.json"
+)
 
 
 def _build(out_dir: Path) -> Path:
@@ -134,11 +142,234 @@ class TestDeclaration:
         assert entry["supported_artalized_version"] == ">=0.1.0, <0.2.0"
 
     def test_release_notes_carry_the_ready_to_copy_block(self) -> None:
-        declaration = {"name": CONFIG["pack"], "origin": "https://example.com/x.tar.gz"}
+        notes = release.release_notes(CONFIG["pack"], "0.1.0", DECLARATION, "changes", "steps")
 
-        notes = release.release_notes(CONFIG["pack"], "0.1.0", declaration)
+        assert json.dumps(DECLARATION, indent=2) in notes
 
-        assert json.dumps(declaration, indent=2) in notes
+
+def test_the_script_says_where_the_tests_and_a_release_run() -> None:
+    description = " ".join(release.__doc__.split())
+
+    assert "GitHub Actions is not used" not in description
+    assert "GitHub Actions runs the tests (`.github/workflows/ci.yml`)" in description
+    assert "makes no release" in description
+    assert (PACK_ROOT / ".github" / "workflows" / "ci.yml").is_file()
+
+
+def _readme_install_section() -> str:
+    """The text under `## Install` in the README, read without the release script."""
+    match = re.search(r"^## Install\n(.*?)(?=^## )", README, re.MULTILINE | re.DOTALL)
+    assert match, "README.md has no section '## Install'"
+    return match.group(1).strip()
+
+
+def _changelog(unreleased: str, version_heading: str) -> str:
+    return (
+        f"# Changelog\n\n## Unreleased\n\n{unreleased}"
+        f"## {version_heading}\n\n- `first` does one thing\n- `second` does another\n\n"
+        "## 0.0.9 - 2026-12-01\n\n- an older change\n"
+    )
+
+
+class TestReleaseNotes:
+    def test_install_steps_are_the_install_section_of_the_readme(self) -> None:
+        install = release.install_steps(README, DECLARATION_ADDRESS)
+
+        notes = release.release_notes(
+            CONFIG["pack"], MANIFEST["version"], DECLARATION, "-", install
+        )
+
+        assert _readme_install_section() in notes
+        assert f"\nartalized pack add {DECLARATION_ADDRESS}\n" in notes
+        assert "trusted-publishers.json" in notes
+
+    @pytest.mark.parametrize("retired", ["install-packs", "dependencies.json"])
+    def test_notes_have_no_install_step_done_by_hand(self, retired: str) -> None:
+        install = release.install_steps(README, DECLARATION_ADDRESS)
+
+        notes = release.release_notes(
+            CONFIG["pack"], MANIFEST["version"], DECLARATION, "-", install
+        )
+
+        assert retired not in notes
+
+    def test_install_section_reads_the_same_outside_the_readme(self) -> None:
+        install = _readme_install_section()
+
+        assert re.findall(r"\]\((?!https://)[^)]*\)", install) == []
+
+    def test_install_steps_for_another_version_are_refused(self) -> None:
+        other_address = DECLARATION_ADDRESS.replace(MANIFEST["version"], "9.9.9")
+
+        with pytest.raises(release.ReleaseError, match="do not add this release"):
+            release.install_steps(README, other_address)
+
+    def test_a_readme_without_an_install_section_is_refused(self) -> None:
+        with pytest.raises(release.ReleaseError, match="no section '## Install'"):
+            release.install_steps("# pack\n\n## Tests\n\nRun them.\n", DECLARATION_ADDRESS)
+
+    def test_changes_are_the_section_of_the_version(self) -> None:
+        changes = release.released_changes(_changelog("", "1.2.0 - 2027-02-03"), "1.2.0")
+
+        assert changes == "- `first` does one thing\n- `second` does another"
+
+    def test_changes_of_the_first_release_come_from_the_changelog(self) -> None:
+        released = CHANGELOG[CHANGELOG.index("\n## 0.1.0 - ") :]
+
+        changes = release.released_changes(released, "0.1.0")
+
+        assert changes.startswith("The first release, for Artalized 0.1.")
+        assert changes in CHANGELOG
+        assert "\n## " not in changes
+
+    def test_changes_that_sit_only_under_unreleased_are_refused(self) -> None:
+        changelog = "# Changelog\n\n## Unreleased\n\n- `first` does one thing\n"
+
+        with pytest.raises(
+            release.ReleaseError, match=r"no changes under a heading '## 1\.2\.0 - "
+        ):
+            release.released_changes(changelog, "1.2.0")
+
+    def test_a_version_heading_without_a_date_is_refused(self) -> None:
+        with pytest.raises(release.ReleaseError, match="no changes under a heading"):
+            release.released_changes(_changelog("", "1.2.0"), "1.2.0")
+
+    def test_changes_left_under_unreleased_are_refused(self) -> None:
+        changelog = _changelog("- `third` is not in a section yet\n\n", "1.2.0 - 2027-02-03")
+
+        with pytest.raises(release.ReleaseError, match="still lists changes under '## Unreleased'"):
+            release.released_changes(changelog, "1.2.0")
+
+    @pytest.mark.parametrize("fence", ["```", "~~~", "````"])
+    def test_a_heading_inside_a_code_fence_does_not_end_a_section(self, fence: str) -> None:
+        block = f"{fence}bash\n## a comment\nartalized pack add {DECLARATION_ADDRESS}\n{fence}"
+        readme = f"## Install\n\n{block}\n\nAfter the block.\n\n## Tests\n\nRun them.\n"
+
+        install = release.install_steps(readme, DECLARATION_ADDRESS)
+
+        assert install == f"{block}\n\nAfter the block."
+
+    @pytest.mark.parametrize("opener", ["```text", "~~~", "- ```text", "1. ```"])
+    def test_a_code_fence_that_is_never_closed_in_the_readme_is_refused(self, opener: str) -> None:
+        readme = (
+            f"## Install\n\n{opener}\nartalized pack add {DECLARATION_ADDRESS}\n\n"
+            "## Tests\n\nRun them.\n"
+        )
+
+        with pytest.raises(release.ReleaseError, match=r"README\.md .* opened on line 3:"):
+            release.install_steps(readme, DECLARATION_ADDRESS)
+
+    @pytest.mark.parametrize("opener", ["```text", "~~~", "- ```text", "1. ```"])
+    def test_a_code_fence_that_is_never_closed_in_the_changelog_is_refused(
+        self, opener: str
+    ) -> None:
+        changelog = (
+            f"# Changelog\n\n## 1.2.0 - 2027-02-03\n\n{opener}\noutput\n\n"
+            "## 0.0.9 - 2026-12-01\n\n- an older change\n"
+        )
+
+        with pytest.raises(release.ReleaseError, match=r"CHANGELOG\.md .* opened on line 5:"):
+            release.released_changes(changelog, "1.2.0")
+
+    def test_a_code_fence_on_a_list_line_of_the_readme_is_read_as_one(self) -> None:
+        steps = (
+            f"- ```bash\n  artalized pack add x\n  ```\n\nartalized pack add {DECLARATION_ADDRESS}"
+        )
+        readme = f"## Install\n\n{steps}\n\n## Tests\n\nRun them.\n"
+
+        assert release.install_steps(readme, DECLARATION_ADDRESS) == steps
+
+    def test_a_code_fence_on_a_list_line_of_the_changelog_is_read_as_one(self) -> None:
+        changes = "- ```text\n  output\n  ```"
+        changelog = (
+            f"# Changelog\n\n## 1.2.0 - 2027-02-03\n\n{changes}\n\n"
+            "## 0.0.9 - 2026-12-01\n\n- an older change\n"
+        )
+
+        assert release.released_changes(changelog, "1.2.0") == changes
+
+    @pytest.mark.parametrize(
+        "heading", ["[Unreleased]", "unreleased", "UNRELEASED", "[unreleased]"]
+    )
+    def test_unreleased_changes_are_refused_however_the_heading_is_written(
+        self, heading: str
+    ) -> None:
+        changelog = _changelog("- `third`\n\n", "1.2.0 - 2027-02-03").replace(
+            "## Unreleased", f"## {heading}"
+        )
+
+        with pytest.raises(release.ReleaseError, match="still lists changes under"):
+            release.released_changes(changelog, "1.2.0")
+
+    def test_notes_carry_the_changes_before_the_install_steps(self) -> None:
+        notes = release.release_notes(CONFIG["pack"], "1.2.0", DECLARATION, "- a change", "steps")
+
+        assert notes.index("## Changes\n\n- a change\n") < notes.index("## Install\n\nsteps\n")
+        assert f"`{CONFIG['pack']}-1.2.0.declaration.json`" in notes
+
+
+class TestPublishing:
+    @pytest.fixture
+    def published(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+        """Run `main` with the build, the git checks and GitHub replaced; collect the notes."""
+        published_notes: list[str] = []
+        archive = tmp_path / "pack.tar.gz"
+        archive.write_bytes(b"archive")
+        monkeypatch.setattr(
+            release, "build_and_sign", lambda *_: (archive, tmp_path / "declaration", DECLARATION)
+        )
+        monkeypatch.setattr(release, "require_published_head", lambda: "0" * 40)
+        monkeypatch.setattr(
+            release,
+            "publish_github_release",
+            lambda repository, version, head, notes, assets: published_notes.append(notes),
+        )
+        monkeypatch.setattr(release, "CHANGELOG_PATH", tmp_path / "CHANGELOG.md")
+        monkeypatch.delenv("ARTALIZED_CATALOG_URL", raising=False)
+        return published_notes
+
+    def test_nothing_is_published_while_changes_are_unreleased(
+        self, published: list[str], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        release.CHANGELOG_PATH.write_text(
+            _changelog(
+                "- `third` is not in a section yet\n\n", f"{MANIFEST['version']} - 2027-02-03"
+            )
+        )
+
+        assert release.main([]) == 1
+        assert published == []
+        assert "still lists changes under '## Unreleased'" in capsys.readouterr().err
+
+    def test_nothing_is_built_when_a_release_is_refused(
+        self, published: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        builds: list[tuple] = []
+        monkeypatch.setattr(release, "build_and_sign", lambda *arguments: builds.append(arguments))
+        release.CHANGELOG_PATH.write_text(
+            _changelog("- `third`\n\n", f"{MANIFEST['version']} - 2027-02-03")
+        )
+
+        assert release.main([]) == 1
+        assert builds == []
+
+    def test_a_dry_run_builds_while_changes_are_unreleased(self, published: list[str]) -> None:
+        release.CHANGELOG_PATH.write_text("# Changelog\n\n## Unreleased\n\n- `third`\n")
+
+        assert release.main(["--dry-run"]) == 0
+        assert published == []
+
+    def test_published_notes_carry_the_changes_and_the_readme_install_steps(
+        self, published: list[str]
+    ) -> None:
+        release.CHANGELOG_PATH.write_text(_changelog("", f"{MANIFEST['version']} - 2027-02-03"))
+
+        assert release.main([]) == 0
+        assert len(published) == 1
+        assert "## Changes\n\n- `first` does one thing\n- `second` does another\n" in published[0]
+        assert "an older change" not in published[0]
+        assert _readme_install_section() in published[0]
+        assert json.dumps(DECLARATION, indent=2) in published[0]
 
 
 class TestSigning:

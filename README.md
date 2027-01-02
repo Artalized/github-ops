@@ -135,7 +135,8 @@ inside that range. `.github/scripts/supported_artalized_versions.py` prints them
 ## Releasing
 
 Bump `version` in `manifest.json`, put the new version in the address under
-[Install](#install), add its section to [CHANGELOG.md](CHANGELOG.md), commit and push, then run:
+[Install](#install), turn the `## Unreleased` heading of [CHANGELOG.md](CHANGELOG.md) into
+`## <version> - <date>`, commit and push, then run:
 
 ```bash
 ARTALIZED_CATALOG_URL=<catalog> ARTALIZED_CATALOG_TOKEN_FILE=<token file> release/release.py
@@ -148,6 +149,11 @@ private key is read from `ARTALIZED_PUBLISHER_KEY`, default
 artalized-catalog entry. `release/release.py --dry-run` builds and signs without publishing;
 `release/release.py --catalog-only` resubmits an existing release to a catalog. Without
 `ARTALIZED_CATALOG_URL` or `--catalog-url`, the catalog step is skipped.
+
+The release notes carry the version's section of the changelog, the [Install](#install) section
+as it is written here, and the signed declaration. The script publishes nothing while the
+changelog has no section `## <version> - <date>`, while it still lists changes under
+`## Unreleased`, or while the address under Install is not the one of this version.
 
 A release is made with `release/release.py` on the maintainer's machine. GitHub Actions runs the
 tests on every pull request, on every push to `main` and once a week on `main`; it makes no
