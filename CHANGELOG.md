@@ -1,0 +1,12 @@
+# Changelog
+
+## 0.1.0 - 2027-01-01
+
+The first release, for Artalized 0.1.
+
+- `open-pull-request` opens a pull request for a pushed branch through the GitHub CLI, or reports
+  the one that is already open
+- `resolve-issues` lists the open issues of the repository, asks which to run, has an agent run each
+  one on this machine, comments the result and closes the issues that are done
+- The release is signed with the Artalized publisher key, and `artalized pack add` verifies the
+  signature before anything is unpacked
