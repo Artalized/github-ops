@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Script tests for the open-pull-request node scripts (REQ-PACK-023).
+"""Script tests for the open-pull-request node scripts.
 
 Both scripts run, in pipeline order, in a throwaway repository whose ``origin``
 is a bare repository, against a fake ``gh`` placed first on ``PATH``. The fake
@@ -19,10 +19,10 @@ logs every invocation and answers from a JSON state file, so each test can
 assert exactly which ``gh`` calls happened -- in particular that a refusal
 never reached ``gh pr create``.
 
-- AC-002: opening, the resolved base, the draft flag, typed outputs.
-- AC-003: an existing open pull request is returned unchanged.
-- AC-004: every refusal, each asserting ``gh pr create`` was never invoked.
-- AC-005: no push and no local mutation.
+- Opening: the resolved base, the draft flag, typed outputs.
+- An existing open pull request is returned unchanged.
+- Every refusal, each asserting ``gh pr create`` was never invoked.
+- No push and no local mutation.
 """
 
 from __future__ import annotations

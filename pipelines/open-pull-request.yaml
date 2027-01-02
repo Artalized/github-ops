@@ -1,4 +1,4 @@
-# open-pull-request (REQ-PACK-023): open a pull request for a branch that
+# open-pull-request: open a pull request for a branch that
 # is already pushed, or return the one that is already open for it.
 #
 # Any pipeline calls it as a nested `pipeline` node:
@@ -82,7 +82,7 @@ pipeline:
       # credential gh authenticates with. Operator policy may narrow any of
       # these; that surfaces as the not-authenticated or unreachable refusal.
       # `fetch_origin` is the read-only grant for those two git calls: they reach
-      # the workspace origin through the git publish broker (REQ-SECURITY-012).
+      # the workspace origin through the git publish broker.
       capabilities:
         network: true
         credentials: [GH_TOKEN]

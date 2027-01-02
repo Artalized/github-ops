@@ -11,11 +11,11 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Startup and structure tests for the github-ops pack (REQ-PACK-023).
+"""Startup and structure tests for the github-ops pack.
 
 ``open-pull-request`` resolves from the platform as a first-party pack
 with no install, passes the real startup validator, declares the inputs and
-outputs the requirement names, follows doc/pipeline-authoring.md (script nodes
+outputs its callers rely on, follows Artalized's doc/pipeline-authoring.md (script nodes
 only, each declaring exactly the capabilities it needs), and can be called from
 another pipeline as ``github-ops:open-pull-request``.
 """
@@ -170,7 +170,7 @@ class TestStructure:
 
 
 class TestOriginAccess:
-    """REQ-SECURITY-012: origin is reached only through the broker, so reads are declared."""
+    """Origin is reached only through the broker, so reads are declared."""
 
     def test_the_precondition_check_declares_read_only_origin_access(self) -> None:
         declared = _source_pipeline()["nodes"]["check_preconditions"]["capabilities"]

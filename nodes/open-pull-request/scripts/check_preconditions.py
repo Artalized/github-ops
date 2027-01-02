@@ -12,7 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Refusal step of open-pull-request (REQ-PACK-023).
+"""Refusal step of open-pull-request.
 
 Input (``$ARTALIZED_INPUT_FILE``): ``head_branch``, ``base_branch`` (empty
 means the repository's default branch).
