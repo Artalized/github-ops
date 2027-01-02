@@ -1,13 +1,22 @@
 name: CI
 
-# The tests of this pack, on every pull request and on every push to main, on GitHub's free
-# standard runners. The engine tests need a source checkout of Artalized and would skip without
-# it, so the release in ARTALIZED_VERSION is checked out next to the pack.
+# The tests of this pack, on every pull request, on every push to main and once a week on main,
+# on GitHub's free standard runners. The engine tests need a source checkout of Artalized and
+# would skip without it, so an Artalized release is checked out next to the pack.
+#
+# The tests run once per Artalized release: the oldest release that supported_artalized_version
+# in manifest.json allows, and the newest published release inside that range. The script in the
+# first job reads both from the manifest and from the tags of the Artalized repository, so a new
+# Artalized release is tested with no change here. The weekly run finds a release that breaks the
+# pack when nobody opens a pull request.
 
 on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    # Mondays at 05:17 UTC.
+    - cron: "17 5 * * 1"
 
 permissions:
   contents: read
@@ -17,23 +26,47 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  ARTALIZED_VERSION: v0.1.0
+  ARTALIZED_REPOSITORY: Artalized/artalized
 
 jobs:
-  tests:
-    name: Tests
+  versions:
+    name: Artalized releases under test
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
+    outputs:
+      versions: ${{ steps.select.outputs.versions }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Check out Artalized
+      - name: Select the oldest and the newest supported Artalized release
+        id: select
+        run: |
+          versions="$(python3 .github/scripts/supported_artalized_versions.py \
+            --repository "https://github.com/${ARTALIZED_REPOSITORY}")"
+          echo "Artalized releases under test: ${versions}"
+          echo "versions=${versions}" >> "$GITHUB_OUTPUT"
+
+  tests:
+    name: Tests (Artalized ${{ matrix.artalized_version }})
+    needs: versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        artalized_version: ${{ fromJSON(needs.versions.outputs.versions) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out Artalized ${{ matrix.artalized_version }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: Artalized/artalized
-          ref: ${{ env.ARTALIZED_VERSION }}
+          repository: ${{ env.ARTALIZED_REPOSITORY }}
+          ref: ${{ matrix.artalized_version }}
           path: .artalized-checkout
           persist-credentials: false
 

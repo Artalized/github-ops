@@ -84,6 +84,18 @@ class TestStructure:
         assert _NODES["actions"]["concurrency"] == "sequential"
         assert _NODES["prepare_actions"]["input"]["approved"] == "${nodes.approve.output}"
 
+    def test_the_selection_is_an_optional_input_that_only_the_list_step_reads(self) -> None:
+        pipeline = yaml.safe_load((PACK_ROOT / "pipelines" / f"{_PIPELINE_ID}.yaml").read_text())
+        declared = pipeline["pipeline"]["inputs"]["issues"]
+        assert (declared["source"], declared["default"]) == ("external", "")
+        readers = [
+            name
+            for name, node in _NODES.items()
+            if "${pipeline.issues}" in json.dumps(node.get("input", {}))
+        ]
+        assert readers == ["list_actions"]
+        assert _NODES["list_actions"]["input"]["issues"] == "${pipeline.issues}"
+
     @pytest.mark.parametrize("name", ["resolve-issues", "resolve-issue"])
     def test_contract_copies_agree(self, name: str) -> None:
         bundled = (PACK_ROOT / "nodes" / name / "contract.json").read_text()
@@ -93,12 +105,19 @@ class TestStructure:
 class _Run:
     """One engine run whose review gate is answered by ``decisions`` (title to run or skip)."""
 
-    def __init__(self, workspace: Path, github: FakeGitHub, decisions: dict[str, str]) -> None:
+    def __init__(
+        self,
+        workspace: Path,
+        github: FakeGitHub,
+        decisions: dict[str, str],
+        inputs: dict[str, str] | None = None,
+    ) -> None:
         self.workspace = workspace
         self.database = workspace.parent / "state.db"
         self.environment = {**github.environment(), "ARTALIZED_SANDBOX": "disabled"}
         self.log_path = workspace.parent / "engine.log"
         self.reviews = 0
+        self.inputs = inputs or {}
         self.log = self._drive(decisions)
 
     def _engine(self, *arguments: str) -> list[str]:
@@ -119,7 +138,10 @@ class _Run:
             f"{self.environment['PATH']}:{Path(sys.executable).parent}"
         )
         created = subprocess.run(
-            self._engine("create-test-run"),
+            self._engine(
+                "create-test-run",
+                *(f"--input={name}={value}" for name, value in self.inputs.items()),
+            ),
             env=self.environment, capture_output=True, text=True, check=True,
         )
         store = SQLiteStateStore(self.database)
@@ -225,3 +247,21 @@ class TestEngineRun:
         assert github.issue(2)["state"] == "closed"
         assert run.exit_code == 0, run.log
         assert "#1 Action 1: no result recorded" in run.output_of("summarize")
+
+    def test_a_selection_runs_only_the_issues_asked_for(
+        self, workspace: Path, github: FakeGitHub
+    ) -> None:
+        held_back = issue(3, "**Kind:** you run it")
+        github.write([issue(1), issue(2), held_back, issue(4), issue(5, state="closed")])
+        run = _Run(workspace, github, {}, inputs={"issues": "2 4 3 5"})
+        assert run.exit_code == 0, run.log
+        assert run.reviews == 1
+        states = {found["number"]: found["state"] for found in github.read()["issues"]}
+        assert states == {1: "open", 2: "closed", 3: "open", 4: "closed", 5: "closed"}
+        assert github.issue(1)["comments"] == github.issue(5)["comments"] == []
+        listed = json.loads(run.output_of("list_actions"))
+        assert "#5: not run, it is not an open issue of acme/demo" in listed["held_back"]
+        summary = run.output_of("summarize")
+        assert "#1 Action 1: not run, it is not among the issues asked for" in summary
+        assert "#3 Action 3: not offered" in summary
+        assert "#5: not run, it is not an open issue of acme/demo" in summary

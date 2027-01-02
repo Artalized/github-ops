@@ -5,6 +5,10 @@
 # files an issue. This pipeline lists them, asks which to run, hands each one to a Haiku agent and
 # checks off (closes) the issue once its action is done.
 #
+# The `issues` input, empty by default, names the numbers of the issues to run. Every other issue
+# that is offered is then preset to `skip`. It is how a run started from the command line chooses,
+# because an approval in the terminal cannot change a row.
+#
 #   [list_actions] -> [approve] -> [prepare_actions] -> [actions: fan-out, one at a time]
 #                                                          [run_action: haiku] -> [report_result]
 #                                                       -> [sync] -> [summarize]
@@ -22,8 +26,12 @@
 #   next one (`partial_success`).
 # - `report_result` sits inside the branch, so a result is on its issue before the next action
 #   starts and a run that dies half way loses nothing that was finished.
+# - Node granularity: choosing by the `issues` input is computed from the list that
+#   `list_actions` has just read, so it is part of that script and adds no node, edge or gate.
 #
 # An empty list ends the run after `list_actions`, without a question and without a model call.
+# When `issues` names numbers, none of them can run and nothing else is offered, `list_actions`
+# refuses instead, so that the reasons reach the person.
 
 pipeline:
   id: resolve-issues
@@ -40,6 +48,11 @@ pipeline:
     label:
       type: text
       label: "Only offer issues with this label (empty: all open issues)"
+      source: external
+      default: ""
+    issues:
+      type: text
+      label: "Only run these issue numbers, such as 12 15 (empty: every issue preset to run)"
       source: external
       default: ""
 
@@ -63,6 +76,7 @@ pipeline:
       input:
         upstream_output: "${nodes.begin.output}"
         label: "${pipeline.label}"
+        issues: "${pipeline.issues}"
       outputs:
         repository:
           type: string

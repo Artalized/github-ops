@@ -25,26 +25,41 @@ declares -- the manifest is the only place a version is written. The script:
 3. signs the declaration with `artalized-engine sign-pack` under the publisher key, over the
    release's HTTPS download URL and that digest, and writes the ready-to-copy declaration
    block to `dist/<pack>-<version>.declaration.json`;
-4. creates the tag's GitHub Release with `gh release create`, attaching both files and
-   carrying the declaration block in the release notes;
-5. submits (or republishes) the pack's artalized-catalog entry, when a catalog URL is
+4. writes `dist/<pack>.versions.json`, the list of every released version: for each one the
+   Artalized range it supports and its signed declaration. The earlier versions are read
+   from the published releases of the repository, so the list is built anew every time;
+5. creates the tag's GitHub Release with `gh release create`, attaching the three files. The
+   release notes carry the version's section of `CHANGELOG.md`, the `## Install` section of
+   `README.md` as it is written there, and the declaration block. The script refuses to
+   publish while `CHANGELOG.md` has no dated section for the version, while it still lists
+   changes under `## Unreleased`, while the install steps of `README.md` do not add this
+   version's declaration, or while one of the two files has a code fence that is never
+   closed. The release with the highest version is marked as the latest one, so
+   `https://github.com/<repository>/releases/latest/download/<pack>.versions.json` answers
+   with the newest list. After a release of a lower version the script replaces the list on
+   the release with the highest version and marks it as the latest one again; the address can
+   be missing for the moment of that replacement;
+6. submits (or republishes) the pack's artalized-catalog entry, when a catalog URL is
    configured.
 
-GitHub Actions is not used: a tag-triggered workflow can call this same script once it is.
+GitHub Actions runs the tests (`.github/workflows/ci.yml`) and makes no release: a release
+is made by running this script on the maintainer's machine.
 
 Configuration comes from `release/release.json` (pack name, repository, publisher id,
 catalog description), overridable from the environment:
 
     ARTALIZED_PUBLISHER_KEY    private key file (default ~/.artalized-secrets/artalized-publisher.key)
     ARTALIZED_ENGINE           the artalized-engine executable (default: found on PATH)
-    ARTALIZED_CATALOG_URL      catalog base URL; unset (and no --catalog-url) skips step 5
+    ARTALIZED_CATALOG_URL      catalog base URL; unset (and no --catalog-url) skips step 6
     ARTALIZED_CATALOG_TOKEN    catalog publisher bearer token (or ARTALIZED_CATALOG_TOKEN_FILE)
 
 Usage:
 
-    release/release.py                  # steps 1-5
-    release/release.py --dry-run        # steps 1-3 only: build and sign, publish nothing
-    release/release.py --catalog-only   # step 5 only, from the published release's declaration
+    release/release.py                      # steps 1-6
+    release/release.py --dry-run            # steps 1-3 only: build and sign, publish nothing
+    release/release.py --catalog-only       # step 6 only, from the published release's declaration
+    release/release.py --version-list-only  # build the version list from the published releases
+                                            # and put it on the latest one, replacing its list
 """
 
 import argparse
@@ -53,6 +68,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -65,6 +81,8 @@ from pathlib import Path
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = REPOSITORY_ROOT / "release" / "release.json"
 DIST_DIR = REPOSITORY_ROOT / "dist"
+README_PATH = REPOSITORY_ROOT / "README.md"
+CHANGELOG_PATH = REPOSITORY_ROOT / "CHANGELOG.md"
 
 #: The pack content an artifact carries. Everything else in this repository -- tests,
 #: release tooling, editor and CI files -- stays out of the archive.
@@ -78,6 +96,9 @@ PACK_CONTENT = (
     "mock-workflows",
     "LICENSE",
 )
+
+#: The format of the version list. A reader refuses a format it does not know.
+VERSION_LIST_FORMAT = 1
 
 _DEFAULT_KEY_PATH = Path.home() / ".artalized-secrets" / "artalized-publisher.key"
 _EXCLUDED_NAMES = {"__pycache__", ".DS_Store"}
@@ -199,16 +220,112 @@ def sign_declaration(
     return json.loads(result.stdout)
 
 
-def release_notes(pack_name: str, version: str, declaration: dict) -> str:
-    """Return the release notes, carrying the ready-to-copy declaration block."""
+def scan_markdown(lines: list[str]) -> tuple[list[int], int | None]:
+    """Return the numbers of the `## ` lines outside code fences and of a fence left open.
+
+    The second value is the number of the line that opened a fence which is never closed,
+    or None. Both count from 0.
+    """
+    headings = []
+    open_fence, opened_at = "", None
+    for number, line in enumerate(lines):
+        if open_fence:
+            # Only a bare fence of the same character, at least as long, closes the block.
+            closer = re.match(r"[ \t]*(`{3,}|~{3,})[ \t]*$", line)
+            if closer and closer[1].startswith(open_fence):
+                open_fence, opened_at = "", None
+            continue
+        # A fence may open on the line of a list item.
+        opener = re.match(r"[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*(`{3,}(?=[^`]*$)|~{3,})", line)
+        if opener:
+            open_fence, opened_at = opener[1], number
+        elif line.startswith("## "):
+            headings.append(number)
+    return headings, opened_at
+
+
+def require_closed_fences(document: str, file_name: str) -> None:
+    """Refuse a document whose open code fence would take the following text with it."""
+    _, opened_at = scan_markdown(document.split("\n"))
+    if opened_at is not None:
+        raise ReleaseError(
+            f"{file_name} has a code fence that is never closed, opened on line "
+            f"{opened_at + 1}: close it and commit"
+        )
+
+
+def document_section(document: str, heading: str) -> str:
+    """Return the text under the `## ` heading that matches *heading*, a regular expression.
+
+    The text ends before the next `## ` heading and is stripped of the blank lines around
+    it. It is empty when the document has no such heading. A `## ` line inside a code fence
+    is no heading.
+    """
+    lines = document.split("\n")
+    headings, _ = scan_markdown(lines)
+    for start, end in zip(headings, [*headings[1:], len(lines)]):
+        if re.fullmatch(rf"## {heading}[ \t]*", lines[start]):
+            return "\n".join(lines[start + 1 : end]).strip()
+    return ""
+
+
+def install_steps(readme: str, declaration_address: str) -> str:
+    """Return the `## Install` section of the README, refusing one for another version."""
+    require_closed_fences(readme, "README.md")
+    steps = document_section(readme, "Install")
+    if not steps:
+        raise ReleaseError("README.md has no section '## Install' to copy into the release notes")
+    if f"artalized pack add {declaration_address}\n" not in f"{steps}\n":
+        raise ReleaseError(
+            "the install steps in README.md do not add this release: put "
+            f"'artalized pack add {declaration_address}' under '## Install' and commit"
+        )
+    return steps
+
+
+def released_changes(changelog: str, version: str) -> str:
+    """Return the changelog section of *version*, refusing changes that are still unreleased."""
+    require_closed_fences(changelog, "CHANGELOG.md")
+    changes = document_section(changelog, rf"{re.escape(version)} - \d{{4}}-\d{{2}}-\d{{2}}")
+    if not changes:
+        raise ReleaseError(
+            f"CHANGELOG.md has no changes under a heading '## {version} - <YYYY-MM-DD>': "
+            "move the entries under '## Unreleased' into that section and commit"
+        )
+    if document_section(changelog, r"(?i:unreleased|\[unreleased\])"):
+        raise ReleaseError(
+            "CHANGELOG.md still lists changes under '## Unreleased': move them into the "
+            f"section of {version} and commit"
+        )
+    return changes
+
+
+def release_notes(
+    pack_name: str, version: str, declaration: dict, changes: str, install: str
+) -> str:
+    """Return the release notes: the changes, the install steps and the declaration block."""
     block = json.dumps(declaration, indent=2)
     return (
         f"{pack_name} {version}, signed by the Artalized publisher key.\n\n"
-        "Add this block to the `packs` list of your workspace's `.artalized/dependencies.json`, "
-        "trust the `artalized` publisher in `.artalized/trusted-publishers.json`, and run "
-        "`artalized-engine install-packs <workspace>`:\n\n"
+        f"## Changes\n\n{changes}\n\n"
+        f"## Install\n\n{install}\n\n"
+        "## Declaration\n\n"
+        "The signed declaration of this release, which `artalized pack add` reads. It is "
+        f"attached as `{pack_name}-{version}.declaration.json`:\n\n"
         f"```json\n{block}\n```\n"
     )
+
+
+def committed_release_texts(config: dict, manifest: dict) -> tuple[str, str]:
+    """Return the changes and install steps of this release from CHANGELOG.md and README.md."""
+    pack_name = manifest["name"]
+    version = manifest["version"]
+    declaration_address = release_origin(
+        config["repository"], version, f"{pack_name}-{version}.declaration.json"
+    )
+    changes = released_changes(CHANGELOG_PATH.read_text(encoding="utf-8"), version)
+    install = install_steps(README_PATH.read_text(encoding="utf-8"), declaration_address)
+    return changes, install
 
 
 def _run(command: list[str]) -> str:
@@ -232,9 +349,13 @@ def require_published_head() -> str:
 
 
 def publish_github_release(
-    repository: str, version: str, head: str, notes: str, assets: list[Path]
+    repository: str, version: str, head: str, notes: str, assets: list[Path], latest: bool
 ) -> None:
-    """Create the `v<version>` tag and its GitHub Release with the assets attached."""
+    """Create the `v<version>` tag and its GitHub Release with the assets attached.
+
+    *latest* says whether GitHub shows this release as the latest one. It is always given,
+    so that a release of a lower version never becomes the latest by its date.
+    """
     _run(
         [
             "gh",
@@ -249,6 +370,7 @@ def publish_github_release(
             f"v{version}",
             "--notes",
             notes,
+            f"--latest={'true' if latest else 'false'}",
             *[str(asset) for asset in assets],
         ]
     )
@@ -257,21 +379,227 @@ def publish_github_release(
 def download_declaration(repository: str, version: str, asset_name: str) -> dict:
     """Return the declaration block attached to an existing release."""
     with tempfile.TemporaryDirectory(prefix="pack-release-") as scratch:
+        try:
+            _run(
+                [
+                    "gh",
+                    "release",
+                    "download",
+                    f"v{version}",
+                    "--repo",
+                    repository,
+                    "--pattern",
+                    asset_name,
+                    "--dir",
+                    scratch,
+                ]
+            )
+            declaration = json.loads((Path(scratch) / asset_name).read_text(encoding="utf-8"))
+        except (ReleaseError, ValueError) as error:
+            raise ReleaseError(
+                f"the declaration {asset_name} of release v{version} cannot be read: {error}"
+            ) from error
+    if not isinstance(declaration, dict):
+        raise ReleaseError(
+            f"the declaration {asset_name} of release v{version} is not a JSON object"
+        )
+    return declaration
+
+
+def version_ordinal(version: str) -> tuple[int, ...]:
+    """Return what a version orders by, refusing one that is not MAJOR[.MINOR[.PATCH]]."""
+    if not re.fullmatch(r"\d+(\.\d+){0,2}", version):
+        raise ReleaseError(f"'{version}' is not a version of the form MAJOR[.MINOR[.PATCH]]")
+    numbers = [int(part) for part in version.split(".")]
+    return tuple(numbers + [0] * (3 - len(numbers)))
+
+
+def _is_text(value: object) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def version_record(declaration: dict, version: str, supported_version: str) -> dict:
+    """Return the entry of one released version in the version list."""
+    return {
+        "version": version,
+        "supported_artalized_version": supported_version,
+        "declaration": declaration,
+    }
+
+
+def version_list(pack_name: str, records: list[dict]) -> dict:
+    """Return the version list of the pack, the newest version first.
+
+    Refuses a version that is not MAJOR[.MINOR[.PATCH]] or is listed twice, a declaration of
+    another pack, and a supported range that is empty or not text.
+    """
+    ordered = sorted(records, key=lambda record: version_ordinal(record["version"]), reverse=True)
+    ordinals = [version_ordinal(record["version"]) for record in ordered]
+    if len(set(ordinals)) != len(ordinals):
+        twice = next(
+            record["version"]
+            for record in ordered
+            if ordinals.count(version_ordinal(record["version"])) > 1
+        )
+        raise ReleaseError(f"v{twice} is listed twice in the version list")
+    for record in ordered:
+        if record["declaration"].get("name") != pack_name:
+            raise ReleaseError(
+                f"the declaration of v{record['version']} is not one of '{pack_name}'"
+            )
+        if not _is_text(record["supported_artalized_version"]):
+            raise ReleaseError(f"v{record['version']} declares no 'supported_artalized_version'")
+    return {"format": VERSION_LIST_FORMAT, "kind": "pack", "name": pack_name, "versions": ordered}
+
+
+def write_version_list(pack_name: str, records: list[dict]) -> Path:
+    """Write `dist/<pack>.versions.json` and return its path."""
+    DIST_DIR.mkdir(parents=True, exist_ok=True)
+    path = DIST_DIR / f"{pack_name}.versions.json"
+    path.write_text(json.dumps(version_list(pack_name, records), indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def published_versions(repository: str) -> list[str]:
+    """Return the versions of the published releases, without drafts and prereleases.
+
+    A release whose tag is not `v<version>` is not a release of this script and is left out.
+    """
+    tags = _run(
+        [
+            "gh",
+            "api",
+            "--paginate",
+            f"repos/{repository}/releases?per_page=100",
+            "--jq",
+            ".[] | select((.draft or .prerelease) | not) | .tag_name",
+        ]
+    )
+    return [tag[1:] for tag in tags.split() if re.fullmatch(r"v\d+(\.\d+){0,2}", tag)]
+
+
+def tagged_manifest(repository: str, version: str) -> dict:
+    """Return the pack manifest at the tag of a release."""
+    try:
+        manifest = json.loads(
+            _run(
+                [
+                    "gh",
+                    "api",
+                    f"repos/{repository}/contents/manifest.json?ref=v{version}",
+                    "-H",
+                    "Accept: application/vnd.github.raw",
+                ]
+            )
+        )
+    except (ReleaseError, ValueError) as error:
+        raise ReleaseError(
+            f"manifest.json at the tag v{version} cannot be read: {error}"
+        ) from error
+    if not isinstance(manifest, dict):
+        raise ReleaseError(f"manifest.json at the tag v{version} is not a JSON object")
+    return manifest
+
+
+def require_installable(config: dict, version: str, declaration: dict, supported: object) -> None:
+    """Refuse the declaration or range of a published release that cannot be listed."""
+    repository = config["repository"]
+    origin = release_origin(repository, version, f"{config['pack']}-{version}.tar.gz")
+    problems = {
+        f"the declaration's 'origin' is not {origin}": declaration.get("origin") != origin,
+        "the declaration has no 'sha256'": not _is_text(declaration.get("sha256")),
+        "the declaration has no 'signature'": not _is_text(declaration.get("signature")),
+        f"the declaration's 'publisher' is not '{config['publisher']}'": (
+            declaration.get("publisher") != config["publisher"]
+        ),
+        "manifest.json at the tag declares no 'supported_artalized_version'": (
+            not _is_text(supported)
+        ),
+    }
+    found = [problem for problem, present in problems.items() if present]
+    if found:
+        raise ReleaseError(f"release v{version} cannot be listed: {'; '.join(found)}")
+
+
+def published_record(config: dict, version: str) -> dict:
+    """Return the version list entry of a published release.
+
+    The declaration is the one attached to the release. The supported range is the one of
+    the manifest at the release's tag. The release is refused unless the declaration's
+    `origin` is the address of that release's archive, its `sha256` and `signature` are
+    non-empty text, its `publisher` is the one of `release.json`, and the range is non-empty
+    text. The signature itself is not verified, and the name is checked with the whole list.
+    """
+    repository = config["repository"]
+    declaration = download_declaration(
+        repository, version, f"{config['pack']}-{version}.declaration.json"
+    )
+    manifest = tagged_manifest(repository, version)
+    supported = manifest.get("supported_artalized_version", "")
+    require_installable(config, version, declaration, supported)
+    return version_record(declaration, version, supported)
+
+
+def published_records(config: dict, except_version: str = "") -> list[dict]:
+    """Return the version list entries of every published release but *except_version*."""
+    return [
+        published_record(config, version)
+        for version in published_versions(config["repository"])
+        if version != except_version
+    ]
+
+
+def newest_version(records: list[dict]) -> str:
+    """Return the highest version among the entries of a version list."""
+    return max((record["version"] for record in records), key=version_ordinal)
+
+
+def replace_version_list(repository: str, version: str, list_path: Path) -> None:
+    """Put the version list on the release of *version* and mark that release as the latest.
+
+    The list there is replaced. GitHub may show another release as the latest one, for example
+    after a release was deleted, and the fixed address serves the list of that one. A failure
+    says which of the two steps is missing and how to repair it.
+    """
+    repair = "run `release/release.py --version-list-only`"
+    try:
         _run(
             [
                 "gh",
                 "release",
-                "download",
+                "upload",
                 f"v{version}",
+                str(list_path),
+                "--clobber",
                 "--repo",
                 repository,
-                "--pattern",
-                asset_name,
-                "--dir",
-                scratch,
             ]
         )
-        return json.loads((Path(scratch) / asset_name).read_text(encoding="utf-8"))
+    except ReleaseError as error:
+        raise ReleaseError(
+            f"the version list on v{version} was not replaced, and the address "
+            f"releases/latest/download/{list_path.name} may answer 404 until it is; {repair} "
+            f"({error})"
+        ) from error
+    try:
+        _run(["gh", "release", "edit", f"v{version}", "--repo", repository, "--latest"])
+    except ReleaseError as error:
+        raise ReleaseError(
+            f"v{version} carries the new version list but was not marked as the latest release, "
+            f"so the address releases/latest/download/{list_path.name} may not serve it; {repair} "
+            f"({error})"
+        ) from error
+
+
+def refresh_version_list(config: dict) -> None:
+    """Build the version list from the published releases and put it on the highest version's release."""
+    records = published_records(config)
+    if not records:
+        raise ReleaseError(f"{config['repository']} has no published release to list")
+    list_path = write_version_list(config["pack"], records)
+    latest = newest_version(records)
+    replace_version_list(config["repository"], latest, list_path)
+    print(f"Release v{latest} of {config['repository']} now carries {list_path.name}")
 
 
 def catalog_entry(declaration: dict, description: str, supported_version: str) -> dict:
@@ -347,6 +675,11 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument(
         "--catalog-only", action="store_true", help="submit the published release to the catalog"
     )
+    mode.add_argument(
+        "--version-list-only",
+        action="store_true",
+        help="build the version list from the published releases and put it on the latest one",
+    )
     parser.add_argument("--catalog-url", help="catalog base URL (overrides ARTALIZED_CATALOG_URL)")
     args = parser.parse_args(argv)
 
@@ -357,6 +690,9 @@ def main(argv: list[str] | None = None) -> int:
     key_path = Path(os.environ.get("ARTALIZED_PUBLISHER_KEY", "") or _DEFAULT_KEY_PATH).expanduser()
 
     try:
+        if args.version_list_only:
+            refresh_version_list(config)
+            return 0
         if args.catalog_only:
             if not catalog_url:
                 raise ReleaseError("--catalog-only needs --catalog-url or ARTALIZED_CATALOG_URL")
@@ -364,6 +700,11 @@ def main(argv: list[str] | None = None) -> int:
                 config["repository"], version, f"{manifest['name']}-{version}.declaration.json"
             )
         else:
+            # Refuse before anything is built: a version the version list cannot hold, also in
+            # a dry run. A dry run publishes no notes, so the texts are not checked for it.
+            version_ordinal(version)
+            if not args.dry_run:
+                changes, install = committed_release_texts(config, manifest)
             archive, declaration_path, declaration = build_and_sign(config, manifest, key_path)
             print(f"Built {archive} (sha256 {sha256_of(archive)})")
             print(f"Signed declaration {declaration_path}")
@@ -371,11 +712,36 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(declaration, indent=2))
                 return 0
             head = require_published_head()
-            notes = release_notes(manifest["name"], version, declaration)
+            notes = release_notes(manifest["name"], version, declaration, changes, install)
+            records = [
+                *published_records(config, version),
+                version_record(
+                    declaration, version, manifest.get("supported_artalized_version", "")
+                ),
+            ]
+            list_path = write_version_list(manifest["name"], records)
+            latest = newest_version(records)
             publish_github_release(
-                config["repository"], version, head, notes, [archive, declaration_path]
+                config["repository"],
+                version,
+                head,
+                notes,
+                [archive, declaration_path, list_path],
+                latest == version,
             )
             print(f"Published GitHub Release v{version} of {config['repository']}")
+            if latest != version:
+                try:
+                    replace_version_list(config["repository"], latest, list_path)
+                except ReleaseError as error:
+                    skipped = (
+                        ". The catalog step was skipped: then run `release/release.py "
+                        "--catalog-only`"
+                        if catalog_url
+                        else ""
+                    )
+                    raise ReleaseError(f"v{version} is published, but {error}{skipped}") from error
+                print(f"Release v{latest} now carries the version list with {version}")
 
         if catalog_url:
             entry = catalog_entry(
