@@ -125,6 +125,120 @@ class TestListActions:
         assert "GH_TOKEN" in result.stderr
         assert outputs == {}
 
+    def test_a_selection_sets_every_other_action_to_skip(self, github: FakeGitHub) -> None:
+        github.write([issue(11), issue(12), issue(15)])
+        _, outputs = _run(github, "list_actions.py", {"label": "", "issues": "12 15"})
+        assert outputs["has_actions"] == "yes"
+        assert [(row["number"], row["decision"]) for row in outputs["rows"]] == [
+            (12, "run"),
+            (15, "run"),
+            (11, "skip"),
+        ]
+        assert outputs["rows"][2]["skip_reason"] == "it is not among the issues asked for"
+        assert "skip_reason" not in outputs["rows"][0]
+        assert outputs["held_back"] == []
+
+    @pytest.mark.parametrize("issues", ["#12, 15", "15,12", "12\n15 12", "12, 15,", "15 12 ,"])
+    def test_a_selection_takes_commas_and_number_signs(
+        self, github: FakeGitHub, issues: str
+    ) -> None:
+        github.write([issue(11), issue(12), issue(15)])
+        _, outputs = _run(github, "list_actions.py", {"label": "", "issues": issues})
+        assert [(row["number"], row["decision"]) for row in outputs["rows"]] == [
+            (12, "run"),
+            (15, "run"),
+            (11, "skip"),
+        ]
+
+    def test_without_a_selection_the_rows_stay_oldest_first(self, github: FakeGitHub) -> None:
+        conditional = issue(11, "**Kind:** agent can run it, once the tablet is attached")
+        github.write([conditional, issue(12)])
+        _, outputs = _run(github, "list_actions.py", {"label": "", "issues": ""})
+        assert [row["number"] for row in outputs["rows"]] == [11, 12]
+
+    @pytest.mark.parametrize(
+        ("not_offerable", "line"),
+        [
+            (issue(8, state="closed"), "#8: not run, it is not an open issue of acme/demo"),
+            (
+                issue(8, "**Kind:** you run it in your terminal"),
+                "#8 Action 8: not offered, its Kind is: you run it in your terminal",
+            ),
+            (
+                issue(8, author_association="NONE"),
+                "#8 Action 8: not offered, its author is not an owner, member or collaborator",
+            ),
+        ],
+    )
+    def test_a_selected_number_that_may_not_run_is_named_with_its_reason(
+        self, github: FakeGitHub, not_offerable: dict[str, Any], line: str
+    ) -> None:
+        github.write([issue(7), not_offerable])
+        _, outputs = _run(github, "list_actions.py", {"label": "", "issues": "8"})
+        assert [(row["number"], row["decision"]) for row in outputs["rows"]] == [(7, "skip")]
+        assert outputs["held_back"] == [line]
+
+    def test_a_selected_number_outside_the_label_is_named_with_the_label(
+        self, github: FakeGitHub
+    ) -> None:
+        github.write([issue(7), issue(8, labels=[])])
+        _, outputs = _run(github, "list_actions.py", {"label": "resolve-issues", "issues": "8"})
+        assert outputs["held_back"] == [
+            "#8: not run, it is not an open issue of acme/demo with the label 'resolve-issues'"
+        ]
+
+    def test_a_selected_action_with_a_condition_stays_at_skip(self, github: FakeGitHub) -> None:
+        github.write([issue(7, "**Kind:** agent can run it, once the tablet is attached")])
+        _, outputs = _run(github, "list_actions.py", {"label": "", "issues": "7"})
+        assert outputs["rows"][0]["decision"] == "skip"
+        assert outputs["rows"][0]["skip_reason"] == (
+            "its Kind line states a condition, so it stays at skip"
+        )
+
+    @pytest.mark.parametrize(
+        ("not_offerable", "reason"),
+        [
+            (issue(8, state="closed"), "#8: not run, it is not an open issue of acme/demo"),
+            (
+                issue(8, "**Kind:** you run it in your terminal"),
+                "#8 Action 8: not offered, its Kind is: you run it in your terminal",
+            ),
+        ],
+    )
+    def test_refuses_when_no_named_issue_can_run_and_nothing_else_is_offered(
+        self, github: FakeGitHub, not_offerable: dict[str, Any], reason: str
+    ) -> None:
+        unrequested = issue(9, "**Kind:** you run it")
+        github.write([not_offerable, unrequested])
+        result, outputs = _run(github, "list_actions.py", {"label": "", "issues": "8"})
+        assert result.returncode == 1
+        assert f"none of the issues asked for can run: {reason}. Next:" in result.stderr
+        assert "#9" not in result.stderr
+        assert outputs == {}
+
+    def test_an_empty_list_without_a_selection_is_not_refused(self, github: FakeGitHub) -> None:
+        github.write([issue(8, "**Kind:** you run it")])
+        result, outputs = _run(github, "list_actions.py", {"label": "", "issues": ""})
+        assert result.returncode == 0
+        assert outputs["has_actions"] == "no"
+
+    @pytest.mark.parametrize("issues", ["all", "12 and 15", "12-15", "1.5", "-3", ",", "12,,"])
+    def test_refuses_a_selection_that_is_not_a_list_of_numbers(
+        self, github: FakeGitHub, issues: str
+    ) -> None:
+        github.write([issue(12)])
+        result, outputs = _run(github, "list_actions.py", {"label": "", "issues": issues})
+        assert result.returncode == 1
+        assert "the input 'issues' is not a list of issue numbers" in result.stderr
+        assert outputs == {}
+        assert github.read()["calls"] == []
+
+    def test_refuses_a_number_too_long_to_be_an_issue(self, github: FakeGitHub) -> None:
+        result, _ = _run(github, "list_actions.py", {"label": "", "issues": "9" * 5000})
+        assert result.returncode == 1
+        assert result.stderr.startswith("REFUSED: the input 'issues' is not a list")
+        assert github.read()["calls"] == []
+
 
 class TestPrepareActions:
     def _prepare(self, github: FakeGitHub, *decisions: tuple[int, str]) -> dict[str, Any]:
@@ -164,6 +278,36 @@ class TestPrepareActions:
         assert outputs["actions"] == []
         assert reason in outputs["not_run"][0]
 
+
+    def test_names_the_rows_that_a_selection_left_at_skip(self, github: FakeGitHub) -> None:
+        github.write([issue(1), issue(2), issue(3)])
+        reason = {"skip_reason": "it is not among the issues asked for"}
+        rows = [
+            {
+                "title": "#1 Action 1",
+                "action": AGENT_BODY,
+                "decision": "skip",
+                "number": 1,
+                **reason,
+            },
+            {"title": "#2 Action 2", "action": AGENT_BODY, "decision": "run", "number": 2},
+            {
+                "title": "#3 Action 3",
+                "action": AGENT_BODY,
+                "decision": "run",
+                "number": 3,
+                **reason,
+            },
+        ]
+        approved = {"repository": REPOSITORY, "rows": rows, "held_back": ["#9: not run"]}
+        _, outputs = _run(
+            github, "prepare_actions.py", {"approved": json.dumps(approved), "label": ""}
+        )
+        assert [action["number"] for action in outputs["actions"]] == [2, 3]
+        assert outputs["not_run"] == [
+            "#1 Action 1: not run, it is not among the issues asked for",
+            "#9: not run",
+        ]
 
     def test_an_approval_of_the_wrong_shape_is_an_error(self, github: FakeGitHub) -> None:
         result, outputs = _run(

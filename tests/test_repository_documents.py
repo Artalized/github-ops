@@ -115,3 +115,14 @@ def test_install_says_how_to_allow_the_github_login_and_to_open_a_pull_request()
 )
 def test_readme_asks_for_no_claude_login_permission(outdated):
     assert outdated not in README
+
+
+@pytest.mark.parametrize("name", ["README.md", "nodes/resolve-issues/context.md"])
+def test_resolve_issues_says_how_to_run_a_selection_from_the_command_line(name):
+    text = " ".join(_document(name).split())
+    assert 'artalized run github-ops:resolve-issues --input issues="12 15"' in text
+    assert "runs every row shown as `run`" in text
+    assert "named in the summary as not run" in text
+    assert "[a/r/m]" in text
+    assert "the rows set to `run` that were not printed" in text
+    assert "nothing else is offered, the run stops and says why" in text

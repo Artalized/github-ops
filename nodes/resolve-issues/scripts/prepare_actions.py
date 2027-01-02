@@ -20,7 +20,8 @@ Input (``$ARTALIZED_INPUT_FILE``): ``approved`` (the reviewed output of list_act
 An approval can come hours after the list was made. Each chosen issue is read again and dropped
 when it was closed, lost its label or no longer has the approved text.
 Writes ``repository``, ``actions``, one ``{number, title, body}`` per action to run, and
-``not_run``, one line per action dropped here or held back by the list. Read-only.
+``not_run``, one line per action dropped here, left at ``skip`` by a selection of issues, or held
+back by the list. Read-only.
 """
 
 from __future__ import annotations
@@ -47,6 +48,15 @@ def reason_to_drop(issue: dict[str, Any], row: dict[str, Any], label: str) -> st
     return reason
 
 
+def skipped_lines(rows: list[dict[str, Any]]) -> list[str]:
+    """Return one line per row that a selection of issues left at ``skip``, with its reason."""
+    return [
+        f"{row['title']}: not run, {row['skip_reason']}"
+        for row in rows
+        if row["decision"] != "run" and row.get("skip_reason")
+    ]
+
+
 def main() -> int:
     node_input = common.read_node_input()
     label = common.text_input(node_input, "label")
@@ -71,7 +81,7 @@ def main() -> int:
         {
             "repository": repository,
             "actions": actions,
-            "not_run": dropped + approved["held_back"],
+            "not_run": dropped + skipped_lines(approved["rows"]) + approved["held_back"],
         }
     )
     return 0

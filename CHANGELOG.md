@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `resolve-issues` takes the numbers of the issues to run in the new `issues` input, so a run
+  started from the command line can run some of the offered issues and skip the others
+
 ## 0.1.0 - 2027-01-01
 
 The first release, for Artalized 0.1.

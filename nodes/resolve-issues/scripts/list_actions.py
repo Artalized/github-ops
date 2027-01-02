@@ -14,10 +14,14 @@
 # limitations under the License.
 """List step of resolve-issues: the open actions that may be offered.
 
-Input (``$ARTALIZED_INPUT_FILE``): ``label``, empty to read every open issue.
+Input (``$ARTALIZED_INPUT_FILE``): ``label``, empty to read every open issue, and ``issues``, the
+numbers of the issues to run, empty to keep the preset of every row.
 
 Writes ``repository``, ``has_actions`` (``yes`` or ``no``), ``rows``, one row per action an agent
-may run, and ``held_back``, one line per action that is not offered, with the reason. Read-only.
+may run, and ``held_back``, one line per action that is not offered, with the reason. With
+``issues``, the rows that stay at ``run`` come first, a row that stays at ``skip`` says why in
+``skip_reason``, and a number that names no open issue gets a line in ``held_back``. The step
+refuses when no named issue can run and no other action is offered. Read-only.
 """
 
 from __future__ import annotations
@@ -37,6 +41,25 @@ _AGENT_KIND_PATTERN = re.compile(r"agent can run it\b(.*)", re.IGNORECASE)
 _REMARK_PATTERN = re.compile(r"\([^)]*\)")
 _TRUSTED_AUTHORS = {"OWNER", "MEMBER", "COLLABORATOR"}
 _PAGE_SIZE = 100
+_ISSUE_NUMBERS_PATTERN = re.compile(r"#?\d{1,18}(?:[\s,]+#?\d{1,18})*(?:\s*,)?")
+_NOT_ASKED_FOR = "it is not among the issues asked for"
+_CONDITION_STANDS = "its Kind line states a condition, so it stays at skip"
+
+
+def requested_numbers(issues: str) -> list[int]:
+    """Return the issue numbers that the ``issues`` input names, each once, in the order given.
+
+    Text that is not a list of numbers is refused: read as empty, it would offer every action.
+    """
+    if not issues:
+        return []
+    if _ISSUE_NUMBERS_PATTERN.fullmatch(issues) is None:
+        common.refuse(
+            f"the input 'issues' is not a list of issue numbers: {issues!r}",
+            "name the issues to run by their numbers, separated by spaces or commas, for "
+            'example --input issues="12 15"',
+        )
+    return list(dict.fromkeys(int(number) for number in re.findall(r"\d+", issues)))
 
 
 def resolve_repository(gh_executable: str) -> str:
@@ -94,15 +117,55 @@ def classify(issue: dict[str, Any]) -> tuple[str, str]:
     return ("skip" if condition else "run"), ""
 
 
+def select_rows(rows: list[dict[str, Any]], requested: list[int]) -> list[dict[str, Any]]:
+    """Return *rows* narrowed to the *requested* issues.
+
+    A row that was not asked for is set to ``skip``. A row that was asked for keeps its preset, so
+    an action whose Kind line states a condition is still not run. Every row that stays at
+    ``skip`` carries the reason in ``skip_reason``. The rows that stay at ``run`` come first, so a
+    terminal that cuts a long list hides skipped rows before those about to run.
+    """
+    selected = []
+    for row in rows:
+        if row["number"] not in requested:
+            selected.append({**row, "decision": "skip", "skip_reason": _NOT_ASKED_FOR})
+        elif row["decision"] == "skip":
+            selected.append({**row, "skip_reason": _CONDITION_STANDS})
+        else:
+            selected.append(row)
+    return sorted(selected, key=lambda row: row["decision"] != "run")
+
+
+def missing_lines(
+    requested: list[int], open_numbers: set[int], repository: str, label: str
+) -> list[str]:
+    """Return one line per requested number that names no open issue in the list that was read."""
+    place = f"{repository} with the label '{label}'" if label else repository
+    return [
+        f"#{number}: not run, it is not an open issue of {place}"
+        for number in requested
+        if number not in open_numbers
+    ]
+
+
+def lines_of_requested(held_back: list[str], requested: list[int]) -> list[str]:
+    """Return the ``held_back`` lines that are about a requested number."""
+    names = {f"#{number}" for number in requested}
+    return [line for line in held_back if line.split()[0].rstrip(":") in names]
+
+
 def main() -> int:
-    label = common.text_input(common.read_node_input(), "label")
+    node_input = common.read_node_input()
+    label = common.text_input(node_input, "label")
+    requested = requested_numbers(common.text_input(node_input, "issues"))
     gh_executable = common.require_gh()
     common.require_gh_authenticated(gh_executable)
     repository = resolve_repository(gh_executable)
 
     rows = []
     held_back = []
-    for issue in open_actions(gh_executable, repository, label):
+    open_issues = open_actions(gh_executable, repository, label)
+    for issue in open_issues:
         decision, held_back_reason = classify(issue)
         name = f"#{issue['number']} {issue['title']}"
         if held_back_reason:
@@ -116,6 +179,17 @@ def main() -> int:
                     "number": issue["number"],
                 }
             )
+    if requested:
+        rows = select_rows(rows, requested)
+        open_numbers = {issue["number"] for issue in open_issues}
+        held_back += missing_lines(requested, open_numbers, repository, label)
+    if requested and not rows:
+        # An empty list skips every later step, so the reasons would reach nobody.
+        common.refuse(
+            "none of the issues asked for can run: "
+            + "; ".join(lines_of_requested(held_back, requested)),
+            "correct the numbers in 'issues', or the issues themselves, and run the pipeline again",
+        )
 
     common.write_node_outputs(
         {

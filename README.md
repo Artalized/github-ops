@@ -84,6 +84,24 @@ to work through. It needs:
   further permission for it, because Artalized signed it. If the server runs with
   `ARTALIZED_SANDBOX_OAUTH_SESSION=denied`, no pack gets that login.
 
+The terminal shows the list and asks `approve or reject? [a/r]`. A long list is cut: the question
+is then `approve or reject? [a/r/m]`, and `m` shows the rest, including the numbers that cannot
+run. The terminal cannot change a row, so an approval there, or one sent with
+`artalized runs review <run> approve --approve`, runs every row shown as `run`, and also the rows
+set to `run` that were not printed. To run only some of the issues, name their numbers when you
+start the pipeline:
+
+```bash
+artalized run github-ops:resolve-issues --input issues="12 15"
+```
+
+Every other action in the list is then set to `skip` and named in the summary as not run. A number
+that cannot run is named with its reason before you approve: an issue that is not open, one that
+its Kind line or its author holds back, and one whose Kind line states a condition, which stays at
+`skip`. When none of the named issues can run and nothing else is offered, the run stops and says
+why. Separate the numbers with spaces or commas. Any other text in `issues` stops the run at
+its first step. Without `issues`, every action is offered as its Kind line presets it.
+
 Nothing runs before you approve it, and an action runs with exactly the text you approved. The
 agent step has a home directory of its own, as every Artalized step does. Logins stored in yours,
 such as `firebase login`, are not there; an action that needs one comes back as "this needs a
